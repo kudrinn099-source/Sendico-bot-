@@ -34,9 +34,9 @@ public class SendicoSniper {
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
 
-    // Ищем ссылки на карточки товаров со всех площадок Sendico
+    // Ищем ссылки на товары Sendico (независимо от протокола)
     private static final Pattern ITEM_PATTERN = Pattern.compile(
-            "https://" + "sendico\\.com(?:/ru)?/shop/(?!catalog\\?)[a-zA-Z0-9_/-]+"
+            "sendico\\.com(?:/ru)?/shop/(?!catalog\\?)[a-zA-Z0-9_/-]+"
     );
 
     public static void main(String[] args) throws Exception {
@@ -51,8 +51,8 @@ public class SendicoSniper {
         });
         server.start();
 
-        System.out.println("Запуск мониторинга Sendico (POST-рендеринг)...");
-        sendTelegramAlert("🤖 Парсер обновлен (исправлена ошибка 422)! Проверяю бренды...");
+        System.out.println("Запуск мониторинга Sendico (URI Builder)...");
+        sendTelegramAlert("🤖 Парсер обновлен! Запускаю проверку брендов...");
 
         while (true) {
             try {
@@ -79,13 +79,21 @@ public class SendicoSniper {
     }
 
     private static void checkNewItems(String brand) throws Exception {
-        String encodedBrand = URLEncoder.encode(brand, StandardCharsets.UTF_8);
-        String targetUrl = "https://" + "://sendico.com" + encodedBrand + "&sort=created_desc";
-        String apiEndpoint = "https://" + "r.jina.ai/";
-        String jsonBody = "{\"url\":\"" + targetUrl + "\"}";
+        // Собираем URL через URI, чтобы iOS/Safari не обрезал адрес при копировании
+        URI sendicoUri = new URI(
+                "https",
+                "sendico.com",
+                "/ru/shop/catalog",
+                "search=" + brand + "&sort=created_desc",
+                null
+        );
+        URI readerUri = new URI("https", "r.jina.ai", "/", null);
+        String jsonBody = "{\"url\":\"" + sendicoUri.toASCIIString() + "\"}";
+
+        System.out.println("Запрос для: " + sendicoUri.toASCIIString());
 
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(apiEndpoint))
+                .uri(readerUri)
                 .timeout(Duration.ofSeconds(45))
                 .header("Content-Type", "application/json")
                 .header("X-No-Cache", "true")
@@ -104,12 +112,13 @@ public class SendicoSniper {
         int foundForBrand = 0;
 
         while (matcher.find()) {
-            String link = matcher.group();
-            if (link.split("/").length < 6) continue;
+            String path = matcher.group();
+            if (path.split("/").length < 4) continue;
 
+            String fullLink = "https://" + path;
             foundForBrand++;
-            if (seenItems.add(link) && !isFirstRun) {
-                String message = "🔥 Новый лот (" + brand + ")!\n" + link;
+            if (seenItems.add(fullLink) && !isFirstRun) {
+                String message = "🔥 Новый лот (" + brand + ")!\n" + fullLink;
                 System.out.println(message);
                 sendTelegramAlert(message);
             }
@@ -121,11 +130,10 @@ public class SendicoSniper {
     private static void sendTelegramAlert(String text) {
         try {
             String encodedText = URLEncoder.encode(text, StandardCharsets.UTF_8);
-            String apiBase = "https://" + "api.telegram.org/bot";
-            String urlString = apiBase + TG_BOT_TOKEN + "/sendMessage?chat_id=" + TG_CHAT_ID + "&text=" + encodedText;
+            URI tgUri = URI.create("https://" + "api.telegram.org/bot" + TG_BOT_TOKEN + "/sendMessage?chat_id=" + TG_CHAT_ID + "&text=" + encodedText);
 
             HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(urlString))
+                    .uri(tgUri)
                     .timeout(Duration.ofSeconds(15))
                     .GET()
                     .build();
