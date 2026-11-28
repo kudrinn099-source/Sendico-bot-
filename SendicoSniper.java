@@ -30,7 +30,7 @@ public class SendicoSniper {
             try (OutputStream os = ex.getResponseBody()) { os.write(b); }
         });
         srv.start();
-        sendText("🤖 Защитил ссылки от обрезания Safari! Собираю базу по 4 брендам...");
+        sendText("🤖 Перезапуск! Исправил подсчёт базы, фото и кликабельные ссылки.");
 
         try (Playwright pw = Playwright.create();
              Browser br = pw.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true).setArgs(List.of("--no-sandbox", "--disable-dev-shm-usage")))) {
@@ -72,12 +72,13 @@ public class SendicoSniper {
                 "const imgEl = a.querySelector('img');" +
                 "const img = imgEl ? (imgEl.src || imgEl.getAttribute('data-src') || '') : '';" +
                 "const m = (a.innerText || '').match(/[¥￥]?\\s*([0-9]{1,3}(?:,[0-9]{3})+)/);" +
-                "return { href, img, price: m ? m[1] + ' ¥' : 'Уточнить на сайте' }; })"
+                "return { href, img, price: m ? m + ' ¥' : 'Уточнить на сайте' }; })"
             );
             for (Map<String, String> it : items) {
                 String href = it.get("href");
                 if (href == null || !href.contains("/item/")) continue;
-                String id = href.substring(href.indexOf("/item/") + 6).split("[/?]")[0];
+                String[] parts = href.substring(href.indexOf("/item/") + 6).split("[/?]");
+                String id = parts.length > 0 ? parts : "";
                 if (id.isEmpty()) continue;
                 String link = makeSendicoLink("mercari", id);
                 if (!link.isEmpty() && seen.add(link) && !firstRun) {
@@ -136,7 +137,7 @@ public class SendicoSniper {
 
     private static String getHtml(URI u) {
         try {
-            HttpResponse<String> r = http.send(HttpRequest.newBuilder().uri(u).timeout(Duration.ofSeconds(20)).header("User-Agent", "Mozilla/5.0").GET().build(), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> r = http.send(HttpRequest.newBuilder().uri(u).timeout(Duration.ofSeconds(20)).header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36").GET().build(), HttpResponse.BodyHandlers.ofString());
             return r.statusCode() == 200 ? r.body() : null;
         } catch (Exception e) { return null; }
     }
