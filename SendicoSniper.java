@@ -71,12 +71,12 @@ public class SendicoSniper {
                 "const imgEl = a.querySelector('img');" +
                 "const img = imgEl ? (imgEl.src || imgEl.getAttribute('data-src') || '') : '';" +
                 "const m = (a.innerText || '').match(/[¥￥]?\\s*([0-9]{1,3}(?:,[0-9]{3})+)/);" +
-                "return { href, img, price: m ? m + ' ¥' : 'Уточнить на сайте' }; })"
+                "return { href, img, price: m ? m[1] + ' ¥' : 'Уточнить на сайте' }; })"
             );
             for (Map<String, String> it : items) {
                 String href = it.get("href");
                 if (href == null || !href.contains("/item/")) continue;
-                String id = href.substring(href.indexOf("/item/") + 6).split("[/?]");
+                String id = href.substring(href.indexOf("/item/") + 6).split("[/?]")[0];
                 if (id.isEmpty()) continue;
                 String link = makeSendicoLink("mercari", id);
                 if (!link.isEmpty() && seen.add(link) && !firstRun) {
