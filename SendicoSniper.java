@@ -1,3 +1,4 @@
+import com.microsoft.playwright.*;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.OutputStream;
@@ -12,8 +13,6 @@ import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class SendicoSniper {
 
@@ -30,14 +29,8 @@ public class SendicoSniper {
     private static boolean isFirstRun = true;
 
     private static final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(30))
-            .followRedirects(HttpClient.Redirect.NORMAL)
+            .connectTimeout(Duration.ofSeconds(15))
             .build();
-
-    // Ищем ссылки на товары Sendico (независимо от протокола)
-    private static final Pattern ITEM_PATTERN = Pattern.compile(
-            "sendico\\.com(?:/ru)?/shop/(?!catalog\\?)[a-zA-Z0-9_/-]+"
-    );
 
     public static void main(String[] args) throws Exception {
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "10000"));
@@ -51,35 +44,44 @@ public class SendicoSniper {
         });
         server.start();
 
-        System.out.println("Запуск мониторинга Sendico (URI Builder)...");
-        sendTelegramAlert("🤖 Парсер обновлен! Запускаю проверку брендов...");
+        System.out.println("Запуск мониторинга Sendico через встроенный Chromium...");
+        sendTelegramAlert("🤖 Парсер переведен на реальный браузер! Начинаю сканирование...");
 
-        while (true) {
-            try {
-                for (String brand : BRANDS) {
-                    checkNewItems(brand);
-                    Thread.sleep(10_000);
-                }
+        try (Playwright playwright = Playwright.create();
+             Browser browser = playwright.chromium().launch(new BrowserType.LaunchOptions()
+                     .setHeadless(true)
+                     .setArgs(List.of("--no-sandbox", "--disable-dev-shm-usage")))) {
 
-                if (isFirstRun) {
-                    isFirstRun = false;
-                    String info = "✅ Первичная база собрана! Найдено активных лотов: " + seenItems.size();
-                    System.out.println(info);
-                    sendTelegramAlert(info);
-                }
+            BrowserContext context = browser.newContext(new Browser.NewContextOptions()
+                    .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"));
+            Page page = context.newPage();
 
-                Thread.sleep(60_000);
-            } catch (Exception e) {
-                System.err.println("Ошибка при проверке: " + e.getMessage());
+            while (true) {
                 try {
-                    Thread.sleep(30_000);
-                } catch (InterruptedException ignored) {}
+                    for (String brand : BRANDS) {
+                        checkNewItems(page, brand);
+                        Thread.sleep(5_000);
+                    }
+
+                    if (isFirstRun) {
+                        isFirstRun = false;
+                        String info = "✅ Первичная база собрана! Найдено активных лотов: " + seenItems.size();
+                        System.out.println(info);
+                        sendTelegramAlert(info);
+                    }
+
+                    Thread.sleep(60_000);
+                } catch (Exception e) {
+                    System.err.println("Ошибка при проверке: " + e.getMessage());
+                    try {
+                        Thread.sleep(30_000);
+                    } catch (InterruptedException ignored) {}
+                }
             }
         }
     }
 
-    private static void checkNewItems(String brand) throws Exception {
-        // Собираем URL через URI, чтобы iOS/Safari не обрезал адрес при копировании
+    private static void checkNewItems(Page page, String brand) throws Exception {
         URI sendicoUri = new URI(
                 "https",
                 "sendico.com",
@@ -87,40 +89,26 @@ public class SendicoSniper {
                 "search=" + brand + "&sort=created_desc",
                 null
         );
-        URI readerUri = new URI("https", "r.jina.ai", "/", null);
-        String jsonBody = "{\"url\":\"" + sendicoUri.toASCIIString() + "\"}";
 
-        System.out.println("Запрос для: " + sendicoUri.toASCIIString());
+        page.navigate(sendicoUri.toASCIIString(), new Page.NavigateOptions().setTimeout(40000));
+        // Ждем 5 секунд, чтобы JS подгрузил карточки товаров
+        page.waitForTimeout(5000);
 
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(readerUri)
-                .timeout(Duration.ofSeconds(45))
-                .header("Content-Type", "application/json")
-                .header("X-No-Cache", "true")
-                .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
-                .build();
+        List<String> links = (List<String>) page.evaluate(
+                "() => Array.from(document.querySelectorAll('a')).map(a => a.href)"
+        );
 
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-
-        if (response.statusCode() != 200) {
-            System.err.println("Статус ответа для " + brand + ": " + response.statusCode() + " | " + response.body());
-            return;
-        }
-
-        String body = response.body();
-        Matcher matcher = ITEM_PATTERN.matcher(body);
         int foundForBrand = 0;
-
-        while (matcher.find()) {
-            String path = matcher.group();
-            if (path.split("/").length < 4) continue;
-
-            String fullLink = "https://" + path;
-            foundForBrand++;
-            if (seenItems.add(fullLink) && !isFirstRun) {
-                String message = "🔥 Новый лот (" + brand + ")!\n" + fullLink;
-                System.out.println(message);
-                sendTelegramAlert(message);
+        for (String link : links) {
+            if (link == null) continue;
+            // Отбираем ссылки на конкретные карточки товаров с любой площадки
+            if (link.contains("/shop/") && !link.contains("/catalog?") && link.split("/").length >= 6) {
+                foundForBrand++;
+                if (seenItems.add(link) && !isFirstRun) {
+                    String message = "🔥 Новый лот (" + brand + ")!\n" + link;
+                    System.out.println(message);
+                    sendTelegramAlert(message);
+                }
             }
         }
 
