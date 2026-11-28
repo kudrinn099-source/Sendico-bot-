@@ -1,4 +1,4 @@
-FROM ://microsoft.com
+FROM mcr.microsoft.com/playwright/java:v1.42.0-jammy
 WORKDIR /app
 COPY pom.xml .
 RUN mkdir -p src/main/java
