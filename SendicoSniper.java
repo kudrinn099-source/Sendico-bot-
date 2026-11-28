@@ -1,9 +1,12 @@
+import com.sun.net.httpserver.HttpServer;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -16,7 +19,6 @@ public class SendicoSniper {
     private static final String TG_BOT_TOKEN = "9206011248:AAEMcGmrM4T3Hn10Uu2UBz0Kx78sFIw2uzw";
     private static final String TG_CHAT_ID = "6528358617";
 
-    // Список брендов (программа сама подставит их в поиск Sendico)
     private static final List<String> BRANDS = List.of(
             "ナンバーナイン",
             "ラフシモンズ",
@@ -26,9 +28,21 @@ public class SendicoSniper {
     private static final Set<String> seenItems = new HashSet<>();
     private static boolean isFirstRun = true;
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+        // Запускаем мини-сервер, чтобы Render видел порт и не выключал бота
+        int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "10000"));
+        HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
+        server.createContext("/", exchange -> {
+            String response = "Bot is running!";
+            exchange.sendResponseHeaders(200, response.length());
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(response.getBytes());
+            }
+        });
+        server.start();
+
         System.out.println("Запуск мониторинга Sendico...");
-        sendTelegramAlert("🤖 Парсер запущен! Слежу за Number (N)ine, Raf Simons и Gosha.");
+        sendTelegramAlert("🤖 Парсер запущен 24/7! Слежу за Number (N)ine, Raf Simons и Gosha.");
 
         while (true) {
             try {
