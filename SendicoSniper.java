@@ -30,7 +30,7 @@ public class SendicoSniper {
             try (OutputStream os = ex.getResponseBody()) { os.write(b); }
         });
         srv.start();
-        sendText("🤖 Перезапуск! Исправил подсчёт базы, фото и кликабельные ссылки.");
+        sendText("🤖 Перезапуск! Исправил синтаксис, собираю базу по 4 брендам...");
 
         try (Playwright pw = Playwright.create();
              Browser br = pw.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true).setArgs(List.of("--no-sandbox", "--disable-dev-shm-usage")))) {
@@ -72,13 +72,16 @@ public class SendicoSniper {
                 "const imgEl = a.querySelector('img');" +
                 "const img = imgEl ? (imgEl.src || imgEl.getAttribute('data-src') || '') : '';" +
                 "const m = (a.innerText || '').match(/[¥￥]?\\s*([0-9]{1,3}(?:,[0-9]{3})+)/);" +
-                "return { href, img, price: m ? m + ' ¥' : 'Уточнить на сайте' }; })"
+                "return { href, img, price: m ? m[1] + ' ¥' : 'Уточнить на сайте' }; })"
             );
             for (Map<String, String> it : items) {
                 String href = it.get("href");
                 if (href == null || !href.contains("/item/")) continue;
-                String[] parts = href.substring(href.indexOf("/item/") + 6).split("[/?]");
-                String id = parts.length > 0 ? parts : "";
+                String id = href.substring(href.indexOf("/item/") + 6);
+                int q = id.indexOf('?');
+                if (q != -1) id = id.substring(0, q);
+                int s = id.indexOf('/');
+                if (s != -1) id = id.substring(0, s);
                 if (id.isEmpty()) continue;
                 String link = makeSendicoLink("mercari", id);
                 if (!link.isEmpty() && seen.add(link) && !firstRun) {
