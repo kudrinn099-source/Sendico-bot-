@@ -30,11 +30,11 @@ public class SendicoSniper {
     private static boolean isFirstRun = true;
 
     private static final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(25))
+            .connectTimeout(Duration.ofSeconds(30))
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
 
-    // Ищем любые ссылки внутри /shop/ (включая /item/, /catalog/, /mercari/, /yahuoku/, /rakuma/ и т.д.)
+    // Ищем ссылки на карточки товаров со всех площадок Sendico
     private static final Pattern ITEM_PATTERN = Pattern.compile(
             "https://" + "sendico\\.com(?:/ru)?/shop/(?!catalog\\?)[a-zA-Z0-9_/-]+"
     );
@@ -51,8 +51,8 @@ public class SendicoSniper {
         });
         server.start();
 
-        System.out.println("Запуск мониторинга Sendico...");
-        sendTelegramAlert("🤖 Парсер перезапущен с ожиданием прогрузки страницы...");
+        System.out.println("Запуск мониторинга Sendico (POST-рендеринг)...");
+        sendTelegramAlert("🤖 Парсер обновлен (исправлена ошибка 422)! Проверяю бренды...");
 
         while (true) {
             try {
@@ -81,21 +81,21 @@ public class SendicoSniper {
     private static void checkNewItems(String brand) throws Exception {
         String encodedBrand = URLEncoder.encode(brand, StandardCharsets.UTF_8);
         String targetUrl = "https://" + "://sendico.com" + encodedBrand + "&sort=created_desc";
-        String readerUrl = "https://" + "r.jina.ai/" + targetUrl;
+        String apiEndpoint = "https://" + "r.jina.ai/";
+        String jsonBody = "{\"url\":\"" + targetUrl + "\"}";
 
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(readerUrl))
-                .timeout(Duration.ofSeconds(40))
+                .uri(URI.create(apiEndpoint))
+                .timeout(Duration.ofSeconds(45))
+                .header("Content-Type", "application/json")
                 .header("X-No-Cache", "true")
-                .header("X-Timeout", "25")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .GET()
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
                 .build();
 
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
 
         if (response.statusCode() != 200) {
-            System.err.println("Статус ответа для " + brand + ": " + response.statusCode());
+            System.err.println("Статус ответа для " + brand + ": " + response.statusCode() + " | " + response.body());
             return;
         }
 
@@ -105,7 +105,6 @@ public class SendicoSniper {
 
         while (matcher.find()) {
             String link = matcher.group();
-            // Отсекаем общие разделы без ID товара (где слишком короткий путь)
             if (link.split("/").length < 6) continue;
 
             foundForBrand++;
@@ -117,10 +116,6 @@ public class SendicoSniper {
         }
 
         System.out.println("Бренд " + brand + ": найдено карточек = " + foundForBrand);
-        if (foundForBrand == 0) {
-            // Выводим кусок ответа в логи Render, чтобы увидеть, что именно отдала страница
-            System.out.println("Фрагмент ответа (" + brand + "): " + body.substring(0, Math.min(body.length(), 400)).replace("\n", " "));
-        }
     }
 
     private static void sendTelegramAlert(String text) {
