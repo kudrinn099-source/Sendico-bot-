@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -21,10 +22,12 @@ public class SendicoSniper {
     private static final String TG_BOT_TOKEN = "9206011248:AAEMcGmrM4T3Hn10Uu2UBz0Kx78sFIw2uzw";
     private static final String TG_CHAT_ID = "6528358617";
 
+    // Отслеживаемые бренды: Number (N)ine, Raf Simons, Gosha, Rick Owens
     private static final List<String> BRANDS = List.of(
             "ナンバーナイン",
             "ラフシモンズ",
-            "ゴーシャ"
+            "ゴーシャ",
+            "リックオウエンス"
     );
 
     private static final Set<String> seenItems = new HashSet<>();
@@ -35,8 +38,11 @@ public class SendicoSniper {
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
 
+    // Паттерны для Yahoo Auctions и Rakuma
     private static final Pattern YAHOO_ID_PATTERN = Pattern.compile("page\\.auctions\\.yahoo\\.co\\.jp/jp/auction/([a-zA-Z0-9]+)");
     private static final Pattern RAKUMA_ID_PATTERN = Pattern.compile("item\\.fril\\.jp/([a-f0-9]{32})");
+    private static final Pattern PRICE_PATTERN = Pattern.compile("([0-9]{1,3}(?:,[0-9]{3})+)\\s*円");
+    private static final Pattern IMG_PATTERN = Pattern.compile("https://[^\"'\\s>]+\\.(?:jpg|jpeg|png|webp)(?:\\?[^\"'\\s>]*)?");
 
     public static void main(String[] args) throws Exception {
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "10000"));
@@ -50,7 +56,7 @@ public class SendicoSniper {
         });
         server.start();
 
-        sendTelegramAlert("🤖 Запускаю мульти-парсер: Mercari + Yahoo Auctions + Rakuma!");
+        sendTelegramText("🤖 Обновлён! Добавлен <b>Rick Owens</b>, фото, цена и активные ссылки.");
 
         try (Playwright playwright = Playwright.create();
              Browser browser = playwright.chromium().launch(new BrowserType.LaunchOptions()
@@ -74,9 +80,9 @@ public class SendicoSniper {
 
                     if (isFirstRun) {
                         isFirstRun = false;
-                        String info = "✅ Первичная база собрана! Найдено активных лотов (Mercari + Yahoo + Rakuma): " + seenItems.size();
+                        String info = "✅ Первичная база (4 бренда, включая Rick Owens) собрана! Активных лотов: <b>" + seenItems.size() + "</b>";
                         System.out.println(info);
-                        sendTelegramAlert(info);
+                        sendTelegramText(info);
                     }
 
                     Thread.sleep(45_000);
@@ -90,9 +96,9 @@ public class SendicoSniper {
         }
     }
 
+    @SuppressWarnings("unchecked")
     private static void checkMercari(Page page, String brand) {
         try {
-            // Прямой поиск на японском Mercari с сортировкой по новизне (sort=created_time&order=desc)
             URI mercariUri = new URI(
                     "https",
                     "://mercari.com",
@@ -102,22 +108,32 @@ public class SendicoSniper {
             );
 
             page.navigate(mercariUri.toASCIIString(), new Page.NavigateOptions().setTimeout(35000));
-            page.waitForTimeout(4000);
+            page.waitForTimeout(4500);
 
-            List<String> hrefs = (List<String>) page.evaluate(
-                    "() => Array.from(document.querySelectorAll('a[href*=\"/item/m\"]')).map(a => a.getAttribute('href'))"
+            // Собираем ID, цену и картинку прямо из DOM карточек Mercari
+            List<Map<String, String>> items = (List<Map<String, String>>) page.evaluate(
+                    "() => Array.from(document.querySelectorAll('a[href*=\"/item/m\"]')).map(a => {" +
+                    "  const href = a.getAttribute('href') || '';" +
+                    "  const imgEl = a.querySelector('img');" +
+                    "  const img = imgEl ? (imgEl.src || imgEl.getAttribute('data-src') || '') : '';" +
+                    "  const text = (a.innerText || '').replace(/\\n+/g, ' ');" +
+                    "  const priceMatch = text.match(/[¥￥]?\\s*([0-9]{1,3}(?:,[0-9]{3})+)/);" +
+                    "  const price = priceMatch ? priceMatch[1] + ' ¥' : 'Цена на странице';" +
+                    "  return { href, img, price };" +
+                    "})"
             );
 
-            for (String href : hrefs) {
+            for (Map<String, String> item : items) {
+                String href = item.get("href");
                 if (href == null || !href.contains("/item/")) continue;
                 String itemId = href.substring(href.indexOf("/item/") + 6).split("[/?]")[0];
                 if (itemId.isEmpty()) continue;
 
                 String sendicoLink = "https://" + "://sendico.com" + itemId;
                 if (seenItems.add(sendicoLink) && !isFirstRun) {
-                    String message = "🔥 Новый лот на Mercari (" + brand + ")!\n" + sendicoLink;
-                    System.out.println(message);
-                    sendTelegramAlert(message);
+                    String price = item.getOrDefault("price", "Цена на странице");
+                    String imgUrl = item.getOrDefault("img", "");
+                    sendItemAlert("Mercari", brand, price, sendicoLink, imgUrl);
                 }
             }
         } catch (Exception e) {
@@ -143,9 +159,14 @@ public class SendicoSniper {
             String sendicoLink = "https://" + "://sendico.com" + itemId;
 
             if (seenItems.add(sendicoLink) && !isFirstRun) {
-                String message = "🔥 Новый лот на Yahoo Auctions (" + brand + ")!\n" + sendicoLink;
-                System.out.println(message);
-                sendTelegramAlert(message);
+                // Ищем цену и фото рядом с упоминанием лота в HTML
+                int start = Math.max(0, matcher.start() - 1200);
+                int end = Math.min(html.length(), matcher.end() + 1800);
+                String chunk = html.substring(start, end);
+
+                String price = extractPrice(chunk);
+                String imgUrl = extractImage(chunk, "auctions.c.yimg.jp");
+                sendItemAlert("Yahoo Auctions", brand, price, sendicoLink, imgUrl);
             }
         }
     }
@@ -168,11 +189,38 @@ public class SendicoSniper {
             String sendicoLink = "https://" + "://sendico.com" + itemId;
 
             if (seenItems.add(sendicoLink) && !isFirstRun) {
-                String message = "🔥 Новый лот на Rakuma (" + brand + ")!\n" + sendicoLink;
-                System.out.println(message);
-                sendTelegramAlert(message);
+                int start = Math.max(0, matcher.start() - 1000);
+                int end = Math.min(html.length(), matcher.end() + 1500);
+                String chunk = html.substring(start, end);
+
+                String price = extractPrice(chunk);
+                String imgUrl = extractImage(chunk, "img.fril.jp");
+                sendItemAlert("Rakuma", brand, price, sendicoLink, imgUrl);
             }
         }
+    }
+
+    private static String extractPrice(String htmlChunk) {
+        Matcher m = PRICE_PATTERN.matcher(htmlChunk);
+        if (m.find()) {
+            return m.group(1) + " ¥";
+        }
+        return "Цена на странице";
+    }
+
+    private static String extractImage(String htmlChunk, String preferredHost) {
+        Matcher m = IMG_PATTERN.matcher(htmlChunk);
+        String fallback = "";
+        while (m.find()) {
+            String url = m.group();
+            if (url.contains(preferredHost)) {
+                return url;
+            }
+            if (fallback.isEmpty()) {
+                fallback = url;
+            }
+        }
+        return fallback;
     }
 
     private static String fetchHtml(URI uri) {
@@ -189,26 +237,3 @@ public class SendicoSniper {
             if (response.statusCode() == 200) {
                 return response.body();
             }
-        } catch (Exception e) {
-            System.err.println("Ошибка загрузки " + uri + ": " + e.getMessage());
-        }
-        return null;
-    }
-
-    private static void sendTelegramAlert(String text) {
-        try {
-            String encodedText = URLEncoder.encode(text, StandardCharsets.UTF_8);
-            URI tgUri = URI.create("https://" + "api.telegram.org/bot" + TG_BOT_TOKEN + "/sendMessage?chat_id=" + TG_CHAT_ID + "&text=" + encodedText);
-
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(tgUri)
-                    .timeout(Duration.ofSeconds(15))
-                    .GET()
-                    .build();
-
-            httpClient.send(request, HttpResponse.BodyHandlers.discarding());
-        } catch (Exception e) {
-            System.err.println("Ошибка отправки в ТГ: " + e.getMessage());
-        }
-    }
-}
