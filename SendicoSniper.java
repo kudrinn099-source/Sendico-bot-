@@ -10,6 +10,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -44,16 +45,16 @@ public class SendicoSniper {
         });
         server.start();
 
-        System.out.println("Запуск мониторинга Sendico через встроенный Chromium...");
-        sendTelegramAlert("🤖 Парсер переведен на реальный браузер! Начинаю сканирование...");
+        sendTelegramAlert("🤖 Обновляю логику поиска ссылок в браузере...");
 
         try (Playwright playwright = Playwright.create();
              Browser browser = playwright.chromium().launch(new BrowserType.LaunchOptions()
                      .setHeadless(true)
-                     .setArgs(List.of("--no-sandbox", "--disable-dev-shm-usage")))) {
+                     .setArgs(List.of("--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled")))) {
 
             BrowserContext context = browser.newContext(new Browser.NewContextOptions()
-                    .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"));
+                    .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+                    .setViewportSize(1280, 800));
             Page page = context.newPage();
 
             while (true) {
@@ -90,19 +91,24 @@ public class SendicoSniper {
                 null
         );
 
-        page.navigate(sendicoUri.toASCIIString(), new Page.NavigateOptions().setTimeout(40000));
-        // Ждем 5 секунд, чтобы JS подгрузил карточки товаров
-        page.waitForTimeout(5000);
+        page.navigate(sendicoUri.toASCIIString(), new Page.NavigateOptions().setTimeout(45000));
+        // Ждём 10 секунд, чтобы прогрузились все товары и прошли проверки
+        page.waitForTimeout(10000);
 
-        List<String> links = (List<String>) page.evaluate(
-                "() => Array.from(document.querySelectorAll('a')).map(a => a.href)"
+        String pageTitle = page.title();
+        List<String> allLinks = (List<String>) page.evaluate(
+                "() => Array.from(document.querySelectorAll('a')).map(a => a.href).filter(h => h && h.includes('sendico.com'))"
         );
 
         int foundForBrand = 0;
-        for (String link : links) {
-            if (link == null) continue;
-            // Отбираем ссылки на конкретные карточки товаров с любой площадки
-            if (link.contains("/shop/") && !link.contains("/catalog?") && link.split("/").length >= 6) {
+        List<String> sampleLinks = new ArrayList<>();
+
+        for (String link : allLinks) {
+            if (sampleLinks.size() < 5 && !link.endsWith("/catalog")) {
+                sampleLinks.add(link);
+            }
+            // Отбираем ссылки на товары с любой площадки (Mercari, Yahuoku, Rakuma и др.)
+            if (link.contains("/shop/") && !link.contains("/catalog?") && !link.endsWith("/shop") && !link.endsWith("/catalog")) {
                 foundForBrand++;
                 if (seenItems.add(link) && !isFirstRun) {
                     String message = "🔥 Новый лот (" + brand + ")!\n" + link;
@@ -110,6 +116,14 @@ public class SendicoSniper {
                     sendTelegramAlert(message);
                 }
             }
+        }
+
+        // При самом первом проходе по первому бренду отправляем отчёт, что видит браузер
+        if (isFirstRun && brand.equals(BRANDS.get(0))) {
+            String debugMsg = "🔍 Диагностика браузера:\nЗаголовок: " + pageTitle +
+                    "\nВсего ссылок на странице: " + allLinks.size() +
+                    "\nПримеры: " + String.join("\n", sampleLinks);
+            sendTelegramAlert(debugMsg);
         }
 
         System.out.println("Бренд " + brand + ": найдено карточек = " + foundForBrand);
