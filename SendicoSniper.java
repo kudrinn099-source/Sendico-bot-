@@ -237,3 +237,61 @@ public class SendicoSniper {
             if (response.statusCode() == 200) {
                 return response.body();
             }
+
+        } catch (Exception e) {
+System.err.println("Ошибка загрузки " + uri + ": " + e.getMessage());
+}
+return null;
+}
+private static void sendItemAlert(String market, String brand, String price, String link, String photoUrl) {
+String caption = "🔥 Новый лот на " + market + "\n" +
+"🏷 Бренд: " + brand + "\n" +
+"💴 Цена: " + price + "\n\n" +
+"👉 <a href="" + link + "">Открыть товар на Sendico\n" +
+link;
+System.out.println("Отправка лота: " + market + " | " + brand + " | " + price + " | " + link);
+if (photoUrl != null && photoUrl.startsWith("http")) {
+boolean sentWithPhoto = sendTelegramPhoto(photoUrl, caption);
+if (sentWithPhoto) return;
+}
+sendTelegramText(caption);
+}
+private static boolean sendTelegramPhoto(String photoUrl, String captionHtml) {
+try {
+String encodedPhoto = URLEncoder.encode(photoUrl, StandardCharsets.UTF_8);
+String encodedCaption = URLEncoder.encode(captionHtml, StandardCharsets.UTF_8);
+String apiBase = "https://" + "api.telegram.org/bot" + TG_BOT_TOKEN;
+URI tgUri = URI.create(apiBase + "/sendPhoto?chat_id=" + TG_CHAT_ID +
+"&photo=" + encodedPhoto +
+"&caption=" + encodedCaption +
+"&parse_mode=HTML");
+HttpRequest request = HttpRequest.newBuilder()
+.uri(tgUri)
+.timeout(Duration.ofSeconds(15))
+.GET()
+.build();
+HttpResponse resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+return resp.statusCode() == 200;
+} catch (Exception e) {
+System.err.println("Не удалось отправить фото в ТГ: " + e.getMessage());
+return false;
+}
+}
+private static void sendTelegramText(String htmlText) {
+try {
+String encodedText = URLEncoder.encode(htmlText, StandardCharsets.UTF_8);
+String apiBase = "https://" + "api.telegram.org/bot" + TG_BOT_TOKEN;
+URI tgUri = URI.create(apiBase + "/sendMessage?chat_id=" + TG_CHAT_ID +
+"&text=" + encodedText +
+"&parse_mode=HTML");
+HttpRequest request = HttpRequest.newBuilder()
+.uri(tgUri)
+.timeout(Duration.ofSeconds(15))
+.GET()
+.build();
+httpClient.send(request, HttpResponse.BodyHandlers.discarding());
+} catch (Exception e) {
+System.err.println("Ошибка отправки текста в ТГ: " + e.getMessage());
+}
+}
+}
