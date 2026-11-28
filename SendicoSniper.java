@@ -10,10 +10,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class SendicoSniper {
 
@@ -30,8 +31,12 @@ public class SendicoSniper {
     private static boolean isFirstRun = true;
 
     private static final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(15))
+            .connectTimeout(Duration.ofSeconds(20))
+            .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
+
+    private static final Pattern YAHOO_ID_PATTERN = Pattern.compile("page\\.auctions\\.yahoo\\.co\\.jp/jp/auction/([a-zA-Z0-9]+)");
+    private static final Pattern RAKUMA_ID_PATTERN = Pattern.compile("item\\.fril\\.jp/([a-f0-9]{32})");
 
     public static void main(String[] args) throws Exception {
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "10000"));
@@ -45,88 +50,149 @@ public class SendicoSniper {
         });
         server.start();
 
-        sendTelegramAlert("🤖 Обновляю логику поиска ссылок в браузере...");
+        sendTelegramAlert("🤖 Запускаю мульти-парсер: Mercari + Yahoo Auctions + Rakuma!");
 
         try (Playwright playwright = Playwright.create();
              Browser browser = playwright.chromium().launch(new BrowserType.LaunchOptions()
                      .setHeadless(true)
-                     .setArgs(List.of("--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled")))) {
+                     .setArgs(List.of("--no-sandbox", "--disable-dev-shm-usage")))) {
 
             BrowserContext context = browser.newContext(new Browser.NewContextOptions()
-                    .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
-                    .setViewportSize(1280, 800));
+                    .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"));
             Page page = context.newPage();
 
             while (true) {
                 try {
                     for (String brand : BRANDS) {
-                        checkNewItems(page, brand);
-                        Thread.sleep(5_000);
+                        checkMercari(page, brand);
+                        Thread.sleep(3_000);
+                        checkYahooAuctions(brand);
+                        Thread.sleep(2_000);
+                        checkRakuma(brand);
+                        Thread.sleep(2_000);
                     }
 
                     if (isFirstRun) {
                         isFirstRun = false;
-                        String info = "✅ Первичная база собрана! Найдено активных лотов: " + seenItems.size();
+                        String info = "✅ Первичная база собрана! Найдено активных лотов (Mercari + Yahoo + Rakuma): " + seenItems.size();
                         System.out.println(info);
                         sendTelegramAlert(info);
                     }
 
-                    Thread.sleep(60_000);
+                    Thread.sleep(45_000);
                 } catch (Exception e) {
                     System.err.println("Ошибка при проверке: " + e.getMessage());
                     try {
-                        Thread.sleep(30_000);
+                        Thread.sleep(20_000);
                     } catch (InterruptedException ignored) {}
                 }
             }
         }
     }
 
-    private static void checkNewItems(Page page, String brand) throws Exception {
-        URI sendicoUri = new URI(
-                "https",
-                "sendico.com",
-                "/ru/shop/catalog",
-                "search=" + brand + "&sort=created_desc",
-                null
-        );
+    private static void checkMercari(Page page, String brand) {
+        try {
+            // Прямой поиск на японском Mercari с сортировкой по новизне (sort=created_time&order=desc)
+            URI mercariUri = new URI(
+                    "https",
+                    "://mercari.com",
+                    "/search",
+                    "keyword=" + brand + "&sort=created_time&order=desc&status=on_sale",
+                    null
+            );
 
-        page.navigate(sendicoUri.toASCIIString(), new Page.NavigateOptions().setTimeout(45000));
-        // Ждём 10 секунд, чтобы прогрузились все товары и прошли проверки
-        page.waitForTimeout(10000);
+            page.navigate(mercariUri.toASCIIString(), new Page.NavigateOptions().setTimeout(35000));
+            page.waitForTimeout(4000);
 
-        String pageTitle = page.title();
-        List<String> allLinks = (List<String>) page.evaluate(
-                "() => Array.from(document.querySelectorAll('a')).map(a => a.href).filter(h => h && h.includes('sendico.com'))"
-        );
+            List<String> hrefs = (List<String>) page.evaluate(
+                    "() => Array.from(document.querySelectorAll('a[href*=\"/item/m\"]')).map(a => a.getAttribute('href'))"
+            );
 
-        int foundForBrand = 0;
-        List<String> sampleLinks = new ArrayList<>();
+            for (String href : hrefs) {
+                if (href == null || !href.contains("/item/")) continue;
+                String itemId = href.substring(href.indexOf("/item/") + 6).split("[/?]")[0];
+                if (itemId.isEmpty()) continue;
 
-        for (String link : allLinks) {
-            if (sampleLinks.size() < 5 && !link.endsWith("/catalog")) {
-                sampleLinks.add(link);
-            }
-            // Отбираем ссылки на товары с любой площадки (Mercari, Yahuoku, Rakuma и др.)
-            if (link.contains("/shop/") && !link.contains("/catalog?") && !link.endsWith("/shop") && !link.endsWith("/catalog")) {
-                foundForBrand++;
-                if (seenItems.add(link) && !isFirstRun) {
-                    String message = "🔥 Новый лот (" + brand + ")!\n" + link;
+                String sendicoLink = "https://" + "://sendico.com" + itemId;
+                if (seenItems.add(sendicoLink) && !isFirstRun) {
+                    String message = "🔥 Новый лот на Mercari (" + brand + ")!\n" + sendicoLink;
                     System.out.println(message);
                     sendTelegramAlert(message);
                 }
             }
+        } catch (Exception e) {
+            System.err.println("Ошибка Mercari (" + brand + "): " + e.getMessage());
         }
+    }
 
-        // При самом первом проходе по первому бренду отправляем отчёт, что видит браузер
-        if (isFirstRun && brand.equals(BRANDS.get(0))) {
-            String debugMsg = "🔍 Диагностика браузера:\nЗаголовок: " + pageTitle +
-                    "\nВсего ссылок на странице: " + allLinks.size() +
-                    "\nПримеры: " + String.join("\n", sampleLinks);
-            sendTelegramAlert(debugMsg);
+    private static void checkYahooAuctions(String brand) throws Exception {
+        URI yahooUri = new URI(
+                "https",
+                "auctions.yahoo.co.jp",
+                "/search/search",
+                "p=" + brand + "&va=" + brand + "&s1=new&o1=d",
+                null
+        );
+
+        String html = fetchHtml(yahooUri);
+        if (html == null) return;
+
+        Matcher matcher = YAHOO_ID_PATTERN.matcher(html);
+        while (matcher.find()) {
+            String itemId = matcher.group(1);
+            String sendicoLink = "https://" + "://sendico.com" + itemId;
+
+            if (seenItems.add(sendicoLink) && !isFirstRun) {
+                String message = "🔥 Новый лот на Yahoo Auctions (" + brand + ")!\n" + sendicoLink;
+                System.out.println(message);
+                sendTelegramAlert(message);
+            }
         }
+    }
 
-        System.out.println("Бренд " + brand + ": найдено карточек = " + foundForBrand);
+    private static void checkRakuma(String brand) throws Exception {
+        URI rakumaUri = new URI(
+                "https",
+                "fril.jp",
+                "/s",
+                "query=" + brand + "&sort=created_at&order=desc",
+                null
+        );
+
+        String html = fetchHtml(rakumaUri);
+        if (html == null) return;
+
+        Matcher matcher = RAKUMA_ID_PATTERN.matcher(html);
+        while (matcher.find()) {
+            String itemId = matcher.group(1);
+            String sendicoLink = "https://" + "://sendico.com" + itemId;
+
+            if (seenItems.add(sendicoLink) && !isFirstRun) {
+                String message = "🔥 Новый лот на Rakuma (" + brand + ")!\n" + sendicoLink;
+                System.out.println(message);
+                sendTelegramAlert(message);
+            }
+        }
+    }
+
+    private static String fetchHtml(URI uri) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(uri)
+                    .timeout(Duration.ofSeconds(20))
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+                    .header("Accept-Language", "ja,en-US;q=0.9,en;q=0.8")
+                    .GET()
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 200) {
+                return response.body();
+            }
+        } catch (Exception e) {
+            System.err.println("Ошибка загрузки " + uri + ": " + e.getMessage());
+        }
+        return null;
     }
 
     private static void sendTelegramAlert(String text) {
