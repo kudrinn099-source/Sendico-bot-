@@ -30,13 +30,13 @@ public class SendicoSniper {
     private static boolean isFirstRun = true;
 
     private static final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(20))
+            .connectTimeout(Duration.ofSeconds(25))
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
 
-    // Ищем ссылки строго на карточки товаров с любой площадки (Mercari, Yahoo, Rakuma и др.)
+    // Ищем любые ссылки внутри /shop/ (включая /item/, /catalog/, /mercari/, /yahuoku/, /rakuma/ и т.д.)
     private static final Pattern ITEM_PATTERN = Pattern.compile(
-            "https://" + "sendico\\.com(?:/ru)?/shop/[a-zA-Z0-9_-]+/catalog/[a-zA-Z0-9_-]+"
+            "https://" + "sendico\\.com(?:/ru)?/shop/(?!catalog\\?)[a-zA-Z0-9_/-]+"
     );
 
     public static void main(String[] args) throws Exception {
@@ -51,8 +51,8 @@ public class SendicoSniper {
         });
         server.start();
 
-        System.out.println("Запуск мониторинга Sendico через рендерер...");
-        sendTelegramAlert("🤖 Парсер обновлен! Начинаю сканировать Sendico...");
+        System.out.println("Запуск мониторинга Sendico...");
+        sendTelegramAlert("🤖 Парсер перезапущен с ожиданием прогрузки страницы...");
 
         while (true) {
             try {
@@ -85,9 +85,10 @@ public class SendicoSniper {
 
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(readerUrl))
-                .timeout(Duration.ofSeconds(30))
+                .timeout(Duration.ofSeconds(40))
                 .header("X-No-Cache", "true")
-                .header("User-Agent", "Mozilla/5.0")
+                .header("X-Timeout", "25")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 .GET()
                 .build();
 
@@ -98,13 +99,16 @@ public class SendicoSniper {
             return;
         }
 
-        Matcher matcher = ITEM_PATTERN.matcher(response.body());
+        String body = response.body();
+        Matcher matcher = ITEM_PATTERN.matcher(body);
         int foundForBrand = 0;
 
         while (matcher.find()) {
             String link = matcher.group();
-            foundForBrand++;
+            // Отсекаем общие разделы без ID товара (где слишком короткий путь)
+            if (link.split("/").length < 6) continue;
 
+            foundForBrand++;
             if (seenItems.add(link) && !isFirstRun) {
                 String message = "🔥 Новый лот (" + brand + ")!\n" + link;
                 System.out.println(message);
@@ -112,7 +116,11 @@ public class SendicoSniper {
             }
         }
 
-        System.out.println("Проверен бренд " + brand + ", найдено карточек на странице: " + foundForBrand);
+        System.out.println("Бренд " + brand + ": найдено карточек = " + foundForBrand);
+        if (foundForBrand == 0) {
+            // Выводим кусок ответа в логи Render, чтобы увидеть, что именно отдала страница
+            System.out.println("Фрагмент ответа (" + brand + "): " + body.substring(0, Math.min(body.length(), 400)).replace("\n", " "));
+        }
     }
 
     private static void sendTelegramAlert(String text) {
