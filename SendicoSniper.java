@@ -30,11 +30,11 @@ public class SendicoSniper {
             try (OutputStream os = ex.getResponseBody()) { os.write(b); }
         });
         srv.start();
-        sendText("🤖 Перезапуск! Исправил синтаксис, собираю базу по 4 брендам...");
+        sendText("🤖 Запускаю перепроверенную версию! Собираю базу по 4 брендам...");
 
         try (Playwright pw = Playwright.create();
              Browser br = pw.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true).setArgs(List.of("--no-sandbox", "--disable-dev-shm-usage")))) {
-            Page page = br.newContext(new Browser.NewContextOptions().setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")).newPage();
+            Page page = br.newContext(new Browser.NewContextOptions().setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")).newPage();
             while (true) {
                 try {
                     for (String b : BRANDS) {
@@ -54,25 +54,28 @@ public class SendicoSniper {
         }
     }
 
+    private static String enc(String s) {
+        return URLEncoder.encode(s, StandardCharsets.UTF_8);
+    }
+
     private static String makeSendicoLink(String shop, String id) {
-        try {
-            return new URI(P, "sendico.com", "/ru/shop/" + shop + "/catalog/" + id, null).toASCIIString();
-        } catch (Exception e) { return ""; }
+        return P + "://://sendico.com" + shop + "/catalog/" + id;
     }
 
     @SuppressWarnings("unchecked")
     private static void checkMercari(Page page, String brand) {
         try {
-            URI u = new URI(P, "://mercari.com", "/search", "keyword=" + brand + "&sort=created_time&order=desc&status=on_sale", null);
-            page.navigate(u.toASCIIString(), new Page.NavigateOptions().setTimeout(35000));
-            page.waitForTimeout(4500);
+            String url = P + "://://mercari.com" + enc(brand) + "&sort=created_time&order=desc&status=on_sale";
+            page.navigate(url, new Page.NavigateOptions().setTimeout(35000));
+            page.waitForTimeout(5000);
             List<Map<String, String>> items = (List<Map<String, String>>) page.evaluate(
                 "() => Array.from(document.querySelectorAll('a[href*=\"/item/m\"]')).map(a => {" +
                 "const href = a.getAttribute('href') || '';" +
                 "const imgEl = a.querySelector('img');" +
                 "const img = imgEl ? (imgEl.src || imgEl.getAttribute('data-src') || '') : '';" +
-                "const m = (a.innerText || '').match(/[¥￥]?\\s*([0-9]{1,3}(?:,[0-9]{3})+)/);" +
-                "return { href, img, price: m ? m[1] + ' ¥' : 'Уточнить на сайте' }; })"
+                "const txt = a.innerText || '';" +
+                "const m = txt.match(/[0-9]{1,3}(?:,[0-9]{3})+/);" +
+                "return { href, img, price: m ? m.at(0) + ' ¥' : 'Уточнить на сайте' }; })"
             );
             for (Map<String, String> it : items) {
                 String href = it.get("href");
@@ -84,37 +87,37 @@ public class SendicoSniper {
                 if (s != -1) id = id.substring(0, s);
                 if (id.isEmpty()) continue;
                 String link = makeSendicoLink("mercari", id);
-                if (!link.isEmpty() && seen.add(link) && !firstRun) {
+                if (seen.add(link) && !firstRun) {
                     alert("Mercari", brand, it.get("price"), link, it.get("img"));
                 }
             }
         } catch (Exception ignored) {}
     }
 
-    private static void checkYahoo(String brand) throws Exception {
-        String html = getHtml(new URI(P, "auctions.yahoo.co.jp", "/search/search", "p=" + brand + "&va=" + brand + "&s1=new&o1=d", null));
+    private static void checkYahoo(String brand) {
+        String html = getHtml(P + "://auctions.yahoo.co.jp/search/search?p=" + enc(brand) + "&va=" + enc(brand) + "&s1=new&o1=d");
         if (html == null) return;
         Matcher m = Y_ID.matcher(html);
         while (m.find()) {
             String id = m.group(1);
             String link = makeSendicoLink("yahuoku", id);
-            if (!link.isEmpty() && seen.add(link) && !firstRun) {
-                String itemHtml = getHtml(new URI(P, "page.auctions.yahoo.co.jp", "/jp/auction/" + id, null));
+            if (seen.add(link) && !firstRun) {
+                String itemHtml = getHtml(P + "://page.auctions.yahoo.co.jp/jp/auction/" + id);
                 String src = itemHtml != null ? itemHtml : html.substring(Math.max(0, m.start() - 1500), Math.min(html.length(), m.end() + 2000));
                 alert("Yahoo Auctions", brand, findPrice(src), link, findOgImg(src));
             }
         }
     }
 
-    private static void checkRakuma(String brand) throws Exception {
-        String html = getHtml(new URI(P, "fril.jp", "/s", "query=" + brand + "&sort=created_at&order=desc", null));
+    private static void checkRakuma(String brand) {
+        String html = getHtml(P + "://fril.jp/s?query=" + enc(brand) + "&sort=created_at&order=desc");
         if (html == null) return;
         Matcher m = R_ID.matcher(html);
         while (m.find()) {
             String id = m.group(1);
             String link = makeSendicoLink("rakuma", id);
-            if (!link.isEmpty() && seen.add(link) && !firstRun) {
-                String itemHtml = getHtml(new URI(P, "item.fril.jp", "/" + id, null));
+            if (seen.add(link) && !firstRun) {
+                String itemHtml = getHtml(P + "://item.fril.jp/" + id);
                 String src = itemHtml != null ? itemHtml : html.substring(Math.max(0, m.start() - 1500), Math.min(html.length(), m.end() + 2000));
                 alert("Rakuma", brand, findPrice(src), link, findOgImg(src));
             }
@@ -138,9 +141,9 @@ public class SendicoSniper {
         return "";
     }
 
-    private static String getHtml(URI u) {
+    private static String getHtml(String url) {
         try {
-            HttpResponse<String> r = http.send(HttpRequest.newBuilder().uri(u).timeout(Duration.ofSeconds(20)).header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36").GET().build(), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> r = http.send(HttpRequest.newBuilder().uri(URI.create(url)).timeout(Duration.ofSeconds(20)).header("User-Agent", "Mozilla/5.0").GET().build(), HttpResponse.BodyHandlers.ofString());
             return r.statusCode() == 200 ? r.body() : null;
         } catch (Exception e) { return null; }
     }
@@ -153,15 +156,15 @@ public class SendicoSniper {
 
     private static boolean sendPhoto(String photo, String cap) {
         try {
-            URI u = new URI(P, "api.telegram.org", "/bot" + TOKEN + "/sendPhoto", "chat_id=" + CHAT_ID + "&photo=" + photo + "&caption=" + cap, null);
-            return http.send(HttpRequest.newBuilder().uri(u).timeout(Duration.ofSeconds(15)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
+            String url = P + "://api.telegram.org/bot" + TOKEN + "/sendPhoto?chat_id=" + CHAT_ID + "&photo=" + enc(photo) + "&caption=" + enc(cap);
+            return http.send(HttpRequest.newBuilder().uri(URI.create(url)).timeout(Duration.ofSeconds(15)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
         } catch (Exception e) { return false; }
     }
 
     private static void sendText(String txt) {
         try {
-            URI u = new URI(P, "api.telegram.org", "/bot" + TOKEN + "/sendMessage", "chat_id=" + CHAT_ID + "&text=" + txt, null);
-            http.send(HttpRequest.newBuilder().uri(u).timeout(Duration.ofSeconds(15)).GET().build(), HttpResponse.BodyHandlers.discarding());
+            String url = P + "://api.telegram.org/bot" + TOKEN + "/sendMessage?chat_id=" + CHAT_ID + "&text=" + enc(txt);
+            http.send(HttpRequest.newBuilder().uri(URI.create(url)).timeout(Duration.ofSeconds(15)).GET().build(), HttpResponse.BodyHandlers.discarding());
         } catch (Exception ignored) {}
     }
 }
