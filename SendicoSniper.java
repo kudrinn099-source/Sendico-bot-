@@ -17,8 +17,8 @@ public class SendicoSniper {
     private static final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).followRedirects(HttpClient.Redirect.NORMAL).build();
     private static final Pattern Y_ID = Pattern.compile("page\\.auctions\\.yahoo\\.co\\.jp/jp/auction/([a-zA-Z0-9]+)");
     private static final Pattern R_ID = Pattern.compile("item\\.fril\\.jp/([a-f0-9]{32})");
-    private static final Pattern PRICE = Pattern.compile("([0-9]{1,3}(?:,[0-9]{3})+)\\s*円");
-    private static final Pattern IMG = Pattern.compile("https://[^\"'\\s]+\\.(?:jpg|jpeg|png|webp)(?:\\?[^\"'\\s]*)?");
+    private static final Pattern PRICE_RX = Pattern.compile("(?:¥|￥|円)\\s*([0-9]{1,3}(?:,[0-9]{3})+)|([0-9]{1,3}(?:,[0-9]{3})+)\\s*(?:¥|￥|円)");
+    private static final Pattern OG_IMG = Pattern.compile("property=[\"']og:image[\"']\\s+content=[\"']([^\"']+)[\"']|content=[\"']([^\"']+)[\"']\\s+property=[\"']og:image[\"']");
 
     public static void main(String[] args) throws Exception {
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "10000"));
@@ -29,7 +29,7 @@ public class SendicoSniper {
             try (OutputStream os = ex.getResponseBody()) { os.write(b); }
         });
         srv.start();
-        sendText("🤖 Обновлён! Добавлен Rick Owens, фото, цена и кликабельные ссылки.");
+        sendText("🤖 Обновлён! Теперь каждый новый лот приходит с фото, ценой и кликабельной ссылкой.");
 
         try (Playwright pw = Playwright.create();
              Browser br = pw.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true).setArgs(List.of("--no-sandbox", "--disable-dev-shm-usage")))) {
@@ -43,7 +43,7 @@ public class SendicoSniper {
                     }
                     if (firstRun) {
                         firstRun = false;
-                        sendText("✅ База по 4 брендам (включая Rick Owens) собрана! Лотов: " + seen.size());
+                        sendText("✅ База по 4 брендам собрана! Отслеживается лотов: " + seen.size());
                     }
                     Thread.sleep(45000);
                 } catch (Exception e) {
@@ -51,6 +51,12 @@ public class SendicoSniper {
                 }
             }
         }
+    }
+
+    private static String makeSendicoLink(String shop, String id) {
+        try {
+            return new URI("https", "sendico.com", "/ru/shop/" + shop + "/catalog/" + id, null).toASCIIString();
+        } catch (Exception e) { return ""; }
     }
 
     @SuppressWarnings("unchecked")
@@ -65,15 +71,17 @@ public class SendicoSniper {
                 "const imgEl = a.querySelector('img');" +
                 "const img = imgEl ? (imgEl.src || imgEl.getAttribute('data-src') || '') : '';" +
                 "const m = (a.innerText || '').match(/[¥￥]?\\s*([0-9]{1,3}(?:,[0-9]{3})+)/);" +
-                "return { href, img, price: m ? m[1] + ' ¥' : 'Цена на сайте' }; })"
+                "return { href, img, price: m ? m + ' ¥' : 'Уточнить на сайте' }; })"
             );
             for (Map<String, String> it : items) {
                 String href = it.get("href");
                 if (href == null || !href.contains("/item/")) continue;
-                String id = href.substring(href.indexOf("/item/") + 6).split("[/?]")[0];
+                String id = href.substring(href.indexOf("/item/") + 6).split("[/?]");
                 if (id.isEmpty()) continue;
-                String link = "https://" + "://sendico.com" + id;
-                if (seen.add(link) && !firstRun) alert("Mercari", brand, it.get("price"), link, it.get("img"));
+                String link = makeSendicoLink("mercari", id);
+                if (!link.isEmpty() && seen.add(link) && !firstRun) {
+                    alert("Mercari", brand, it.get("price"), link, it.get("img"));
+                }
             }
         } catch (Exception ignored) {}
     }
@@ -83,10 +91,12 @@ public class SendicoSniper {
         if (html == null) return;
         Matcher m = Y_ID.matcher(html);
         while (m.find()) {
-            String link = "https://" + "://sendico.com" + m.group(1);
-            if (seen.add(link) && !firstRun) {
-                String ch = html.substring(Math.max(0, m.start() - 1200), Math.min(html.length(), m.end() + 1800));
-                alert("Yahoo Auctions", brand, findPrice(ch), link, findImg(ch, "auctions.c.yimg.jp"));
+            String id = m.group(1);
+            String link = makeSendicoLink("yahuoku", id);
+            if (!link.isEmpty() && seen.add(link) && !firstRun) {
+                String itemHtml = getHtml(new URI("https", "page.auctions.yahoo.co.jp", "/jp/auction/" + id, null));
+                String src = itemHtml != null ? itemHtml : html.substring(Math.max(0, m.start() - 1500), Math.min(html.length(), m.end() + 2000));
+                alert("Yahoo Auctions", brand, findPrice(src), link, findOgImg(src));
             }
         }
     }
@@ -96,27 +106,31 @@ public class SendicoSniper {
         if (html == null) return;
         Matcher m = R_ID.matcher(html);
         while (m.find()) {
-            String link = "https://" + "://sendico.com" + m.group(1);
-            if (seen.add(link) && !firstRun) {
-                String ch = html.substring(Math.max(0, m.start() - 1000), Math.min(html.length(), m.end() + 1500));
-                alert("Rakuma", brand, findPrice(ch), link, findImg(ch, "img.fril.jp"));
+            String id = m.group(1);
+            String link = makeSendicoLink("rakuma", id);
+            if (!link.isEmpty() && seen.add(link) && !firstRun) {
+                String itemHtml = getHtml(new URI("https", "item.fril.jp", "/" + id, null));
+                String src = itemHtml != null ? itemHtml : html.substring(Math.max(0, m.start() - 1500), Math.min(html.length(), m.end() + 2000));
+                alert("Rakuma", brand, findPrice(src), link, findOgImg(src));
             }
         }
     }
 
     private static String findPrice(String s) {
-        Matcher m = PRICE.matcher(s);
-        return m.find() ? m.group(1) + " ¥" : "Цена на сайте";
+        Matcher m = PRICE_RX.matcher(s);
+        if (m.find()) {
+            String val = m.group(1) != null ? m.group(1) : m.group(2);
+            return val + " ¥";
+        }
+        return "Уточнить на сайте";
     }
 
-    private static String findImg(String s, String host) {
-        Matcher m = IMG.matcher(s);
-        String fb = "";
-        while (m.find()) {
-            if (m.group().contains(host)) return m.group();
-            if (fb.isEmpty()) fb = m.group();
+    private static String findOgImg(String s) {
+        Matcher m = OG_IMG.matcher(s);
+        if (m.find()) {
+            return m.group(1) != null ? m.group(1) : m.group(2);
         }
-        return fb;
+        return "";
     }
 
     private static String getHtml(URI u) {
@@ -127,21 +141,21 @@ public class SendicoSniper {
     }
 
     private static void alert(String market, String brand, String price, String link, String img) {
-        String msg = "🔥 Новый лот на " + market + "\n🏷 Бренд: " + brand + "\n💴 Цена: " + price + "\n\n👉 Открыть:\n" + link;
+        String msg = "🔥 Новый лот на " + market + "\n🏷 Бренд: " + brand + "\n💴 Цена: " + price + "\n\n👉 Открыть товар:\n" + link;
         if (img != null && img.startsWith("http") && sendPhoto(img, msg)) return;
         sendText(msg);
     }
 
     private static boolean sendPhoto(String photo, String cap) {
         try {
-            URI u = URI.create("https://" + "api.telegram.org/bot" + TOKEN + "/sendPhoto?chat_id=" + CHAT_ID + "&photo=" + URLEncoder.encode(photo, StandardCharsets.UTF_8) + "&caption=" + URLEncoder.encode(cap, StandardCharsets.UTF_8));
+            URI u = new URI("https", "api.telegram.org", "/bot" + TOKEN + "/sendPhoto", "chat_id=" + CHAT_ID + "&photo=" + photo + "&caption=" + cap, null);
             return http.send(HttpRequest.newBuilder().uri(u).timeout(Duration.ofSeconds(15)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
         } catch (Exception e) { return false; }
     }
 
     private static void sendText(String txt) {
         try {
-            URI u = URI.create("https://" + "api.telegram.org/bot" + TOKEN + "/sendMessage?chat_id=" + CHAT_ID + "&text=" + URLEncoder.encode(txt, StandardCharsets.UTF_8));
+            URI u = new URI("https", "api.telegram.org", "/bot" + TOKEN + "/sendMessage", "chat_id=" + CHAT_ID + "&text=" + txt, null);
             http.send(HttpRequest.newBuilder().uri(u).timeout(Duration.ofSeconds(15)).GET().build(), HttpResponse.BodyHandlers.discarding());
         } catch (Exception ignored) {}
     }
